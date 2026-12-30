@@ -19,16 +19,35 @@ def trim_bound_structure(source, destination, start, end, binding_state):
     protein_models = set()
     cofactors = defaultdict(set)
     retained = []
+    has_retained_residue = False
 
-    for line in source.read_text().splitlines(keepends=True):
+    for line_number, line in enumerate(source.read_text().splitlines(keepends=True), start=1):
         record = line[:6].strip()
         if record == "MODEL":
             model += 1
+            has_retained_residue = False
+        elif record == "ENDMDL":
+            has_retained_residue = False
         if record not in RESIDUE_RECORDS:
             retained.append(line)
             continue
 
-        in_range = start <= int(line[22:26]) <= end
+        residue_field = line[22:26].strip()
+        if record == "TER" and not residue_field:
+            if has_retained_residue:
+                retained.append(line)
+                has_retained_residue = False
+            continue
+
+        try:
+            residue_number = int(residue_field)
+        except ValueError:
+            raise ValueError(
+                f"{source}:{line_number}: invalid residue number "
+                f"{residue_field!r} in {record} record"
+            ) from None
+
+        in_range = start <= residue_number <= end
         if record == "ATOM" and in_range:
             protein_models.add(model)
         label = component_to_label.get(line[17:20].strip())
@@ -37,8 +56,10 @@ def trim_bound_structure(source, destination, start, end, binding_state):
             # residue, even if it has many atoms or alternate locations.
             cofactors[model, label].add(line[21:27])
             retained.append(line)
+            has_retained_residue = True
         elif in_range or (record == "ANISOU" and label is not None):
             retained.append(line)
+            has_retained_residue = record != "TER"
 
     if not protein_models:
         raise ValueError(f"{source}: no protein ATOM records in residues {start}–{end}")
